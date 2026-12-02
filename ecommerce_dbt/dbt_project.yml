@@ -1,0 +1,32 @@
+name: 'ecommerce_dbt'
+version: '1.0.0'
+profile: 'ecommerce_dbt'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+# Mỗi layer được ghi vào một dataset BigQuery riêng
+# (xem macros/generate_schema_name.sql).
+models:
+  ecommerce_dbt:
+    staging:
+      +materialized: view
+      +schema: ecommerce_stg
+    core:
+      +materialized: table
+      +schema: ecommerce_core
+    mart:
+      +materialized: table
+      +schema: ecommerce_mart
+
+seeds:
+  ecommerce_dbt:
+    +schema: ecommerce_stg

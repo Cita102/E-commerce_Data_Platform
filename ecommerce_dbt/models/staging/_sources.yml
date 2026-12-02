@@ -1,0 +1,14 @@
+version: 2
+
+sources:
+  - name: raw_ecommerce
+    description: "Raw layer trên BigQuery, được nạp từ GCS bởi Cloud Function gcs_to_bigquery."
+    database: "{{ env_var('GCP_PROJECT_ID') }}"
+    schema: "{{ env_var('BQ_RAW_DATASET', 'raw_ecommerce') }}"
+    tables:
+      - name: raw_summary
+        description: "Event log hành vi người dùng (MongoDB collection `summary`)."
+      - name: raw_ip_location
+        description: "Kết quả tra cứu IP → vị trí địa lý (IP2Location)."
+      - name: raw_products
+        description: "Thông tin sản phẩm crawl từ website."

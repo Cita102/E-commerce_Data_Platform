@@ -1,267 +1,305 @@
-# Glamira Data Pipeline
+# E-commerce Data Platform
 
-Tài liệu mô tả toàn bộ quá trình xây dựng data pipeline cho project Glamira — từ thu thập dữ liệu thô đến raw layer trên BigQuery.
+End-to-end data pipeline cho dữ liệu hành vi người dùng của một website thương mại điện tử: thu thập dữ liệu thô từ MongoDB, làm giàu (vị trí địa lý theo IP, thông tin sản phẩm), đưa lên Data Lake (GCS) → Data Warehouse (BigQuery), và mô hình hóa thành star schema bằng dbt phục vụ báo cáo trên Looker Studio.
 
----
-
-## Kiến trúc tổng quan
-
-```
-[Local machine]                    [GCP VM - Ubuntu, e2-standard-4]
-     |                                    |
-     | gcloud compute scp                 +-- MongoDB 7.0 (auth enabled)
-     v                                    |     database: countly
-[GCP VM]  <---------------------------->  |       - summary        (41,432,473 docs)
-     |                                    |       - ip_location    (3,202,861 docs)
-     |                                    |
-     +-- Python scripts (venv)            +-- Python scripts (venv)
-           ├── process_ip_locations.py           ├── extract_product_urls.py
-           ├── crawl_products_catalog.py (local)  ├── export_to_gcs.py
-           ├── data_quality_check.py              └── bigquery_data_profiling.py
-           └── ...
-
-[GCS Bucket: raw-glamira-cita]
-     ├── raw/summary/       (83 file .jsonl)
-     ├── raw/ip_location/   (7 file .jsonl)
-     └── raw/products/      (1 file .jsonl)
-            |
-            | (trigger tự động khi có file mới)
-            v
-     [Cloud Function Gen 2: trigger-bigquery-load]
-            |
-            v
-[BigQuery dataset: raw_glamira]
-     ├── raw_summary       (41,432,473 rows)
-     ├── raw_ip_location   (3,239,628 rows)
-     └── raw_products      (18,925 rows)
-```
+![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-7.0-47A248?logo=mongodb&logoColor=white)
+![GCP](https://img.shields.io/badge/Google_Cloud-GCS_|_BigQuery_|_Cloud_Functions-4285F4?logo=googlecloud&logoColor=white)
+![dbt](https://img.shields.io/badge/dbt-BigQuery-FF694B?logo=dbt&logoColor=white)
 
 ---
 
-# PHẦN 1 — Data Collection & Storage Foundation
+## Mục lục
 
-## 1.1. Môi trường & Công cụ
+1. [Kiến trúc](#1-kiến-trúc)
+2. [Công nghệ sử dụng](#2-công-nghệ-sử-dụng)
+3. [Cấu trúc thư mục](#3-cấu-trúc-thư-mục)
+4. [Cài đặt](#4-cài-đặt)
+5. [Chạy pipeline](#5-chạy-pipeline)
+6. [Chi tiết từng giai đoạn](#6-chi-tiết-từng-giai-đoạn)
+7. [Kết quả](#7-kết-quả)
+8. [Vấn đề gặp phải & cách xử lý](#8-vấn-đề-gặp-phải--cách-xử-lý)
+9. [Giới hạn đã biết](#9-giới-hạn-đã-biết)
 
-| Thành phần | Cấu hình |
+---
+
+## 1. Kiến trúc
+
+```
+┌──────────────────────┐      ┌────────────────────────────────────────────┐
+│   MongoDB (GCP VM)   │      │  Python (src/)                             │
+│   db: countly        │─────▶│  • ingestion: IP → location, crawl product │
+│   • summary          │      │  • export   : MongoDB → GCS (batch JSONL)  │
+│   • ip_location      │      │  • quality  : schema discovery, profiling  │
+└──────────────────────┘      └───────────────────────┬────────────────────┘
+                                                      │ upload *.jsonl
+                                                      ▼
+                              ┌────────────────────────────────────────────┐
+                              │  GCS bucket  (Data Lake)                   │
+                              │  raw/summary/ · raw/ip_location/ ·         │
+                              │  raw/products/                             │
+                              └───────────────────────┬────────────────────┘
+                                                      │ object.finalized event
+                                                      ▼
+                              ┌────────────────────────────────────────────┐
+                              │  Cloud Function Gen 2: gcs_to_bigquery     │
+                              └───────────────────────┬────────────────────┘
+                                                      │ load job (WRITE_APPEND)
+                                                      ▼
+                              ┌────────────────────────────────────────────┐
+                              │  BigQuery                                  │
+                              │  raw_ecommerce ─▶ ecommerce_stg            │
+                              │               ─▶ ecommerce_core (star)     │
+                              │               ─▶ ecommerce_mart            │
+                              │        (dbt: ecommerce_dbt/)               │
+                              └───────────────────────┬────────────────────┘
+                                                      ▼
+                                              Looker Studio
+```
+
+## 2. Công nghệ sử dụng
+
+| Thành phần | Công nghệ |
 |---|---|
-| GCP Project | `glamira-data-project-502506` |
-| Region | `asia-southeast1` (Singapore) |
-| VM machine type | `e2-standard-4` (4 vCPU, 16GB RAM) |
-| VM OS | Ubuntu 22.04 LTS |
-| Boot disk | 60GB |
-| Database | MongoDB 7.0 Community |
-| GCS Bucket | `raw-glamira-cita` (Region, Standard storage class) |
+| Nguồn dữ liệu | MongoDB 7.0 trên GCP Compute Engine (`e2-standard-4`, Ubuntu 22.04) |
+| Xử lý / thu thập | Python 3.10+, PyMongo, IP2Location, Playwright |
+| Data Lake | Google Cloud Storage |
+| Tự động hóa nạp dữ liệu | Cloud Functions Gen 2 (Eventarc trigger) |
+| Data Warehouse | BigQuery (`asia-southeast1`) |
+| Transformation | dbt-bigquery, dbt_utils, dbt_expectations |
+| Visualization | Looker Studio |
 
-## 1.2. Setup VM + MongoDB
+## 3. Cấu trúc thư mục
 
-```bash
-sudo apt update && sudo apt install -y gnupg curl
-curl -fsSL https://pgp.mongodb.com/server-7.0.asc | \
-  sudo gpg -o /usr/share/keyrings/mongodb-server-7.0.gpg --dearmor
-echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg ] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse" | \
-  sudo tee /etc/apt/sources.list.d/mongodb-org-7.0.list
-sudo apt update && sudo apt install -y mongodb-org
-sudo systemctl start mongod && sudo systemctl enable mongod
+```
+E-commerce_Data_Platform/
+├── README.md
+├── requirements.txt                    # Python dependencies
+├── .env.example                        # mẫu biến môi trường (copy thành .env)
+├── .gitignore
+│
+├── src/                                # Source code Python của pipeline
+│   ├── config.py                       # cấu hình chung: đọc .env, đường dẫn, logger
+│   ├── ingestion/                      # Giai đoạn 1 — thu thập & làm giàu dữ liệu
+│   │   ├── process_ip_locations.py     #   tra cứu vị trí địa lý cho IP (IP2Location)
+│   │   ├── fix_missing_ip_location.py  #   bổ sung các IP còn thiếu
+│   │   ├── extract_product_urls.py     #   trích xuất product_id + URL cần crawl
+│   │   └── crawl_products.py           #   crawl thông tin sản phẩm (Playwright)
+│   ├── export/                         # Giai đoạn 2 — đưa dữ liệu lên cloud
+│   │   ├── export_to_gcs.py            #   MongoDB → GCS theo batch JSONL
+│   │   └── export_ip_location_delta.py #   export phần IP bổ sung (delta)
+│   └── quality/                        # Kiểm tra & profiling dữ liệu
+│       ├── schema_discovery.py         #   khám phá schema MongoDB theo event type
+│       └── bigquery_data_profiling.py  #   profiling raw layer trên BigQuery
+│
+├── cloud_functions/
+│   └── gcs_to_bigquery/                # Cloud Function: GCS → BigQuery tự động
+│       ├── main.py
+│       └── requirements.txt
+│
+├── config/
+│   └── bigquery_schemas/               # schema thủ công cho `bq load`
+│       ├── raw_summary.json
+│       └── raw_products.json
+│
+├── ecommerce_dbt/                      # Giai đoạn 3 — dbt project (staging → core → mart)
+│   ├── models/{staging,core,mart}/
+│   ├── macros/ · seeds/ · tests/ · snapshots/ · analyses/
+│   ├── dbt_project.yml
+│   ├── profiles.yml.example
+│   └── README.md
+│
+├── docs/
+│   └── reports/                        # báo cáo sinh tự động bởi src/quality/
+│       ├── schema_discovery_report.md
+│       └── bigquery_data_profiling_report.md
+│
+├── data/                               # dữ liệu local (không commit, chỉ giữ cấu trúc)
+│   ├── raw/                            #   input: file IP2Location .BIN, ...
+│   └── processed/                      #   output trung gian: CSV/JSONL
+└── logs/                               # log khi chạy script (tự tạo, không commit)
 ```
 
-Config `/etc/mongod.conf`:
-```yaml
-net:
-  port: 27017
-  bindIp: 0.0.0.0
-security:
-  authorization: enabled
-```
+## 4. Cài đặt
 
-**Security (⭐)**: Firewall rule `allow-mongodb-myip` — chỉ mở TCP 27017 cho IP cá nhân (`/32`), không mở `0.0.0.0/0`. IP cá nhân là dynamic nên cần cập nhật rule định kỳ khi kết nối bị timeout.
-
-## 1.3. Data Loading
-
-Dataset nguồn: MongoDB dump nén `.tar.gz` (~5.2GB → ~32GB sau giải nén), chuyển thẳng local → VM bằng `gcloud compute scp` (không qua GCS trung gian vì `.bson` không phải định dạng Big Data engine đọc trực tiếp được).
+**Yêu cầu:** Python 3.10+, Google Cloud SDK (`gcloud`, `bq`), quyền truy cập MongoDB và GCP project.
 
 ```bash
-mongorestore --uri="mongodb://glamira_admin:<pwd>@localhost:27017" \
+git clone https://github.com/Cita102/E-commerce_Data_Platform.git
+cd E-commerce_Data_Platform
+
+python -m venv .venv
+source .venv/bin/activate              # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+playwright install chromium            # chỉ cần trên máy chạy crawler
+
+cp .env.example .env                   # điền MONGO_URI, GCP_PROJECT_ID, GCS_BUCKET, ...
+gcloud auth application-default login  # xác thực GCP (không dùng service account key)
+```
+
+Đặt file IP2Location (`IP-COUNTRY-REGION-CITY.BIN`) vào `data/raw/`, hoặc khai báo đường dẫn khác qua biến `IP2LOCATION_BIN_PATH`.
+
+### Biến môi trường
+
+| Biến | Mô tả | Mặc định |
+|---|---|---|
+| `MONGO_URI` | Connection string MongoDB | — |
+| `GCP_PROJECT_ID` | GCP project chứa GCS/BigQuery | — |
+| `GCS_BUCKET` | Bucket raw data | — |
+| `BQ_RAW_DATASET` | Dataset raw layer trên BigQuery | `raw_ecommerce` |
+| `IP2LOCATION_BIN_PATH` | Đường dẫn file IP2Location `.BIN` | `data/raw/IP-COUNTRY-REGION-CITY.BIN` |
+
+## 5. Chạy pipeline
+
+Tất cả script được chạy từ **thư mục gốc** của repo dưới dạng module (`python -m ...`).
+
+```bash
+# --- Giai đoạn 1: Ingestion (VM) ---
+python -m src.quality.schema_discovery            # khám phá schema → docs/reports/
+python -m src.ingestion.process_ip_locations      # IP → location (MongoDB + CSV)
+python -m src.ingestion.fix_missing_ip_location   # bổ sung IP còn thiếu
+python -m src.ingestion.extract_product_urls      # danh sách sản phẩm cần crawl
+
+# --- Crawl sản phẩm (máy LOCAL, xem mục 6.3) ---
+python -m src.ingestion.crawl_products --limit 20 # chạy thử
+python -m src.ingestion.crawl_products            # chạy toàn bộ (tự resume nếu gián đoạn)
+
+# --- Giai đoạn 2: Export lên GCS (VM) ---
+python -m src.export.export_to_gcs
+python -m src.export.export_ip_location_delta
+
+# --- Kiểm tra raw layer trên BigQuery ---
+python -m src.quality.bigquery_data_profiling     # → docs/reports/
+
+# --- Giai đoạn 3: Transformation ---
+cd ecommerce_dbt && dbt deps && dbt seed && dbt build
+```
+
+## 6. Chi tiết từng giai đoạn
+
+### 6.1. Setup VM & MongoDB
+
+- VM `e2-standard-4` (4 vCPU, 16 GB RAM), Ubuntu 22.04 LTS, boot disk 60 GB, region `asia-southeast1`.
+- MongoDB 7.0 Community, bật `security.authorization`.
+- **Bảo mật:** firewall rule chỉ mở TCP 27017 cho IP cá nhân (`/32`), không mở `0.0.0.0/0`.
+
+Dữ liệu nguồn là MongoDB dump (~5.2 GB nén, ~32 GB sau giải nén), chuyển trực tiếp lên VM bằng `gcloud compute scp` rồi khôi phục:
+
+```bash
+mongorestore --uri="mongodb://<user>:<password>@localhost:27017" \
   --nsInclude="countly.summary" \
   --numInsertionWorkersPerCollection=4 \
   ~/dump
 ```
 
-**Kết quả**: 41,432,473 documents, 0 failures.
-
-## 1.4. Data Dictionary — `countly.summary`
+### 6.2. Data Dictionary — `countly.summary`
 
 | Field | Type | Mô tả |
 |---|---|---|
 | `time_stamp` | Int (Unix epoch) | Thời điểm sự kiện |
 | `ip` | String | IP người dùng |
-| `user_id_db`, `device_id` | String | Định danh người dùng/thiết bị |
+| `user_id_db`, `device_id` | String | Định danh người dùng / thiết bị |
 | `collection` | String | Loại sự kiện (27 giá trị) |
-| `current_url`, `referrer_url` | String | Input crawl product info |
+| `current_url`, `referrer_url` | String | URL trang — dùng làm input crawl sản phẩm |
 | `product_id`, `viewing_product_id` | String | Khóa sản phẩm |
-| `email_address` | String | ⚠️ PII — cần masking ở Phần 3 |
-| `option` | Array | Tùy chọn sản phẩm |
+| `email_address` | String | ⚠️ PII — cần masking ở tầng transform |
+| `option`, `cart_products` | Array / Object | Tùy chọn sản phẩm, giỏ hàng (cấu trúc đa hình) |
 
-Top 5 `collection`: `view_listing_page` (11.2M), `view_product_detail` (10.9M), `select_product_option` (8.8M), `select_product_option_quality` (2.2M), `view_static_page` (1.45M).
+Top 5 `collection`: `view_listing_page` (11.2M), `view_product_detail` (10.9M), `select_product_option` (8.8M), `select_product_option_quality` (2.2M), `view_static_page` (1.45M). Chi tiết đầy đủ: [`docs/reports/schema_discovery_report.md`](docs/reports/schema_discovery_report.md).
 
-## 1.5. IP Location Processing
+### 6.3. Làm giàu dữ liệu
 
-- Thư viện `IP2Location` + file `.BIN` local (không gọi API ngoài)
-- Input: 3,239,628 distinct IP từ `summary`
-- Output: CSV + MongoDB collection `ip_location` (3,202,861 document sau khi enrich)
-- Giới hạn: bản `.BIN` không có latitude/longitude — đã bỏ 2 field này khỏi output
+**IP → Location** (`src/ingestion/process_ip_locations.py`)
+- Dùng thư viện `IP2Location` với file `.BIN` local (không gọi API ngoài).
+- Đọc IP distinct bằng cursor, ghi MongoDB theo batch 10,000 để tránh tràn RAM.
 
-## 1.6. Product Information Collection
+**Crawl thông tin sản phẩm** (`src/ingestion/extract_product_urls.py`, `src/ingestion/crawl_products.py`)
+- Trích xuất `product_id` + URL bằng aggregation `$group` + `$first` → **19,417 product_id distinct**.
+- Website dùng **Akamai Bot Manager** → `requests`/`cloudscraper` bị chặn 403, phải dùng **Playwright** (headless Chromium).
+- Dùng URL dạng catalog (`https://<domain>/catalog/product/view/id/<product_id>`) thay cho URL gốc để tránh 404 do slug SEO lỗi thời.
+- **Domain fallback:** nếu domain gốc không trả dữ liệu hợp lệ, thử thêm tối đa 4 domain phổ biến khác.
+- Parse biến `react_data` nhúng trong HTML bằng thuật toán đếm ngoặc (JSON lồng sâu, không dùng regex được).
+- Async, concurrency 25, có logging và cơ chế resume.
+- **Chạy ở máy local** vì Akamai chặn dải IP datacenter của GCP.
 
-**Trích xuất product_id + URL** (MongoDB aggregation `$group` + `$first`, đảm bảo mỗi `product_id` chỉ giữ 1 bản ghi): **19,417 distinct product_id**.
+### 6.4. Export MongoDB → GCS (`src/export/export_to_gcs.py`)
 
-**Crawl thông tin sản phẩm**:
-- Site dùng **Akamai Bot Manager** → bắt buộc dùng **Playwright** (headless browser thật), `requests`/`cloudscraper` đều bị chặn 403
-- Dùng **catalog link** (`https://<domain>/catalog/product/view/id/<product_id>`) thay vì URL gốc từ MongoDB — tránh lỗi 404 do slug SEO lỗi thời/query param rác
-- **Domain fallback**: nếu domain gốc không có data hợp lệ, tự động thử domain phổ biến khác trong dataset (tối đa 5 domain/sản phẩm)
-- Trích xuất qua biến `react_data` nhúng trong HTML (dùng thuật toán đếm ngoặc để parse JSON lồng sâu) — nguồn dữ liệu đầy đủ hơn nhiều so với meta tags/JSON-LD
-- Async + concurrency 25, logging đầy đủ (`crawl_log.log`), cơ chế resume khi bị gián đoạn
-- **Chạy ở máy LOCAL** (không phải VM) — vì Akamai chặn dải IP datacenter GCP, IP nhà mạng dân dụng không bị chặn
-- **Kết quả cuối**: 18,925 sản phẩm crawl thành công (0 trùng lặp `product_id`)
+- Chạy trên VM (gần MongoDB, tránh tải 32 GB qua mạng cá nhân).
+- Đọc cursor, ghi JSONL theo part 500,000 document, upload lên GCS ngay rồi xóa file tạm → không load toàn bộ 41M document vào RAM.
 
-## 1.7. Data Quality Verification (Phần 1)
-
-Script `data_quality_check.py` kiểm tra trên MongoDB + file local:
-
-| Nguồn | Null/Distinct đáng chú ý |
-|---|---|
-| `summary` | `product_id` null 46.32% (bình thường — nhiều event type không gắn sản phẩm) |
-| `ip_location` | 0 IP trùng lặp, 0 null country/city |
-| `products_raw.jsonl` | 0 `product_id` trùng lặp ✅ (đúng yêu cầu "duy nhất") |
-
----
-
-# PHẦN 2 — Data Pipeline & Storage
-
-## 2.1. Data Export Process (MongoDB → GCS)
-
-Script `export_to_gcs.py` — chạy **trên VM** (không phải local) vì chỉ đọc Mongo + ghi GCS, không gọi site ngoài nên không gặp vấn đề Akamai; tránh phải tải 32GB qua mạng cá nhân.
-
-**Thiết kế xử lý theo batch** (không load hết vào RAM với 41M document):
-- Đọc cursor MongoDB theo batch 500,000 document
-- Ghi ra file JSONL tạm, upload lên GCS ngay khi đủ batch, xóa file tạm local
-- Logging đầy đủ (`export_to_gcs.log`), xử lý lỗi try/except
-
-**Kết quả**:
-| Nguồn | Số file | Số dòng |
-|---|---|---|
-| `raw/summary/` | 83 | 41,432,473 |
-| `raw/ip_location/` | 7 | 3,202,861 |
-| `raw/products/` | 1 | 18,925 |
-
-## 2.2. BigQuery Integration
-
-### Dataset
-```bash
-bq mk --dataset --location=asia-southeast1 glamira-data-project-502506:raw_glamira
-```
-
-### Schema — định nghĩa thủ công cho `raw_summary` và `raw_products`
-
-Lý do không dùng `--autodetect` cho 2 bảng này:
-- `raw_summary` có field `option` dạng nested array — autodetect dễ suy luận sai
-- `raw_products` từng bị autodetect suy luận sai `product_id` thành **INT64** (do giá trị trông giống số) — gây lỗi không join được với `raw_summary.product_id` (STRING). Đã phát hiện qua data profiling và sửa lại bằng schema thủ công ép `STRING`.
-
-`raw_ip_location` dùng `--autodetect` (cấu trúc đơn giản, ít rủi ro).
+### 6.5. BigQuery raw layer
 
 ```bash
-bq load --source_format=NEWLINE_DELIMITED_JSON --ignore_unknown_values \
-  glamira-data-project-502506:raw_glamira.raw_summary \
-  "gs://raw-glamira-cita/raw/summary/*.jsonl" schema_summary.json
-
-bq load --source_format=NEWLINE_DELIMITED_JSON --autodetect \
-  glamira-data-project-502506:raw_glamira.raw_ip_location \
-  "gs://raw-glamira-cita/raw/ip_location/*.jsonl"
+bq mk --dataset --location=asia-southeast1 ${GCP_PROJECT_ID}:raw_ecommerce
 
 bq load --replace --source_format=NEWLINE_DELIMITED_JSON --ignore_unknown_values \
-  glamira-data-project-502506:raw_glamira.raw_products \
-  "gs://raw-glamira-cita/raw/products/*.jsonl" schema_products.json
+  ${GCP_PROJECT_ID}:raw_ecommerce.raw_summary \
+  "gs://${GCS_BUCKET}/raw/summary/*.jsonl" config/bigquery_schemas/raw_summary.json
+
+bq load --replace --source_format=NEWLINE_DELIMITED_JSON --autodetect \
+  ${GCP_PROJECT_ID}:raw_ecommerce.raw_ip_location \
+  "gs://${GCS_BUCKET}/raw/ip_location/*.jsonl"
+
+bq load --replace --source_format=NEWLINE_DELIMITED_JSON --ignore_unknown_values \
+  ${GCP_PROJECT_ID}:raw_ecommerce.raw_products \
+  "gs://${GCS_BUCKET}/raw/products/*.jsonl" config/bigquery_schemas/raw_products.json
 ```
 
-> **Lưu ý quan trọng**: `bq load` (CLI) mặc định `WRITE_APPEND` — chạy lệnh 2 lần sẽ nhân đôi dữ liệu mà không báo lỗi (khác với Python client, mặc định `WRITE_EMPTY`). Luôn dùng `--replace` khi load lại để đảm bảo idempotent.
+- `raw_summary` và `raw_products` dùng **schema thủ công**: field `option` đa hình (lưu dạng `JSON`), và autodetect từng suy luận sai `product_id` thành `INT64`, làm không join được với `raw_summary.product_id` (`STRING`).
+- Luôn dùng `--replace` khi load lại: `bq load` mặc định `WRITE_APPEND`, chạy 2 lần sẽ nhân đôi dữ liệu mà không báo lỗi.
 
-### Cloud Function trigger tự động (Gen 2)
+### 6.6. Cloud Function — tự động nạp GCS → BigQuery
 
-`cloud_function/main.py` — lắng nghe sự kiện `google.cloud.storage.object.v1.finalized` trên bucket, tự động xác định bảng đích theo path prefix, chạy BigQuery load job với `WRITE_APPEND`.
+`cloud_functions/gcs_to_bigquery/main.py` lắng nghe sự kiện `google.cloud.storage.object.v1.finalized`, xác định bảng đích theo prefix đường dẫn (`raw/summary/` → `raw_summary`, …) và chạy load job `WRITE_APPEND`.
 
 ```bash
+cd cloud_functions/gcs_to_bigquery
 gcloud functions deploy trigger-bigquery-load \
   --gen2 --runtime=python312 --region=asia-southeast1 \
   --source=. --entry-point=trigger_bigquery_load \
-  --trigger-bucket=raw-glamira-cita --trigger-location=asia-southeast1 \
+  --trigger-bucket=${GCS_BUCKET} --trigger-location=asia-southeast1 \
+  --set-env-vars=GCP_PROJECT_ID=${GCP_PROJECT_ID},BQ_RAW_DATASET=raw_ecommerce \
   --memory=512MB --timeout=540s
 ```
 
-**Test end-to-end**: upload file `.jsonl` mới vào bucket → Cloud Function tự động kích hoạt → BigQuery load job chạy → xác nhận qua `COUNT(*)` tăng đúng số dòng. **Kết quả: PASS** (test nhiều lần, số liệu khớp chính xác).
+**Test end-to-end:** upload file `.jsonl` mới → function tự kích hoạt → `COUNT(*)` trên BigQuery tăng đúng số dòng. ✅ PASS.
 
-### Các vấn đề IAM/quyền gặp phải trong quá trình setup (đáng chú ý)
+### 6.7. Data profiling (`src/quality/bigquery_data_profiling.py`)
+
+Kiểm tra schema (`INFORMATION_SCHEMA.COLUMNS`), null/distinct count các field quan trọng, tính nhất quán kiểu dữ liệu và quan hệ logic giữa các bảng. Raw layer không enforce PK/FK — ràng buộc được kiểm tra bằng dbt tests ở tầng transform. Báo cáo: [`docs/reports/bigquery_data_profiling_report.md`](docs/reports/bigquery_data_profiling_report.md).
+
+### 6.8. Transformation với dbt
+
+Star schema gồm 6 dimension (`dim_date`, `dim_customer`, `dim_product`, `dim_location`, `dim_currency`, `dim_store`) và 2 fact (`fact_sales_order_detail`, `fact_exchange_rate`), cùng bảng `mart_sales_order_detail` cho BI. Model contract + `dbt_expectations` được áp dụng cho toàn bộ core layer.
+
+Chi tiết: [`ecommerce_dbt/README.md`](ecommerce_dbt/README.md).
+
+## 7. Kết quả
+
+| Bảng (BigQuery) | Số dòng | Số file trên GCS |
+|---|---|---|
+| `raw_summary` | 41,432,473 | 83 |
+| `raw_ip_location` | 3,239,628 | 7 (+ delta) |
+| `raw_products` | 18,925 | 1 |
+
+- Crawl thành công **18,925 / 19,417** sản phẩm, 0 `product_id` trùng lặp.
+- dbt: toàn bộ data test PASS ở lần chạy gần nhất.
+
+## 8. Vấn đề gặp phải & cách xử lý
 
 | Vấn đề | Nguyên nhân | Cách giải quyết |
 |---|---|---|
-| `403 Insufficient Permission` khi `bq mk` | Service Account VM thiếu role BigQuery Admin | Cấp role qua Console IAM |
-| `Insufficient authentication scopes` | **VM Access Scope** giới hạn (khác IAM) — cấu hình cứng lúc tạo VM | Stop VM → đổi Access Scope thành "Allow full access to all Cloud APIs" → Start lại |
-| `storage.buckets.get denied` khi deploy Cloud Function | Eventarc/Pub-Sub Service Agent chưa được khởi tạo | `gcloud beta services identity create` + cấp role `eventarc.serviceAgent`, `pubsub.publisher` |
-| `Service account key creation is disabled` | Org Policy chặn tạo SA key (bảo mật doanh nghiệp) | Chuyển sang `gcloud auth application-default login` (browser-based, không tạo key file) |
-| Nhiều lỗi "Permission denied" khi enable API/gán IAM từ VM | Service Account VM không có quyền `Service Usage Admin` | Chạy các lệnh `gcloud services enable` / `add-iam-policy-binding` từ **máy local** (tài khoản Owner), không phải từ VM |
+| `403 Insufficient Permission` khi `bq mk` | Service account của VM thiếu role BigQuery | Cấp role qua IAM |
+| `Insufficient authentication scopes` | VM Access Scope bị giới hạn (khác IAM) | Stop VM → đổi Access Scope thành "Allow full access to all Cloud APIs" → Start lại |
+| `storage.buckets.get denied` khi deploy Cloud Function | Eventarc / Pub/Sub service agent chưa được khởi tạo | `gcloud beta services identity create` + cấp role `eventarc.serviceAgent`, `pubsub.publisher` |
+| `Service account key creation is disabled` | Org Policy chặn tạo SA key | Dùng `gcloud auth application-default login` |
+| "Permission denied" khi enable API từ VM | Service account VM thiếu `Service Usage Admin` | Chạy `gcloud services enable` / `add-iam-policy-binding` từ máy local (tài khoản Owner) |
+| Dữ liệu bị nhân đôi trên BigQuery | `bq load` mặc định `WRITE_APPEND` | Load lại với `--replace` |
+| `product_id` bị suy luận thành `INT64` | `--autodetect` | Schema thủ công ép kiểu `STRING` |
 
-## 2.3. Testing & Monitoring — Data Profiling
+## 9. Giới hạn đã biết
 
-Script `bigquery_data_profiling.py` — kiểm tra trên BigQuery raw layer:
-
-1. **Schema**: liệt kê column name + data type qua `INFORMATION_SCHEMA.COLUMNS`
-2. **Null/Distinct count**: cho các field quan trọng của cả 3 bảng
-3. **Type consistency check**: xác nhận `time_stamp` parse INT64 hợp lệ 100%; ghi nhận và khắc phục vụ `product_id` bị autodetect sai kiểu
-4. **Relationships**: mô tả quan hệ logic giữa các bảng (raw layer không enforce PK/FK — đúng chuẩn thiết kế, để dbt tests xử lý ở Phần 3)
-
-**Kết quả cuối** (sau khi sửa lỗi trùng lặp do chạy `bq load` 2 lần):
-
-| Bảng | Số dòng | product_id type |
-|---|---|---|
-| `raw_summary` | 41,432,473 | STRING |
-| `raw_ip_location` | 3,239,628 | — |
-| `raw_products` | 18,925 | STRING (đã sửa từ INT64) |
-
----
-
-## Cấu trúc thư mục project
-
-```
-glamira-pipeline/
-├── .env                              # connection string, GCS bucket (không commit)
-├── .gitignore
-├── process_ip_locations.py           # Phần 1 - Bước 5
-├── extract_product_urls.py           # Phần 1 - Bước 6a
-├── crawl_products_catalog.py         # Phần 1 - Bước 6b (chạy ở local)
-├── data_quality_check.py             # Phần 1 - Bước 7
-├── export_to_gcs.py                  # Phần 2 - Bước 1 (chạy ở VM)
-├── schema_summary.json               # Phần 2 - Bước 2
-├── schema_products.json              # Phần 2 - Bước 2
-├── bigquery_data_profiling.py        # Phần 2 - Bước 3
-├── cloud_function/
-│   ├── main.py                       # Cloud Function Gen 2
-│   └── requirements.txt
-├── products_raw.jsonl                # output crawl (không commit)
-├── failed_products.csv
-├── crawl_log.log
-└── IP-COUNTRY-REGION-CITY.BIN        # không commit (dung lượng lớn)
-```
-
-## Quy trình phát triển
-
-```
-LOCAL dev (test với data mẫu nhỏ)
-   → test code chạy đúng
-   → PUSH GITHUB
-   → SSH lên VM, git pull / clone
-   → chạy full trên VM (hoặc local nếu cần, tùy đặc thù script)
-```
-
-## Deliverables
-
-**Phần 1**: ✅ Working VM with MongoDB · ✅ Python scripts cho IP processing · ✅ Documentation cấu trúc dữ liệu · ✅ Github repository
-
-**Phần 2**: ✅ Automated data pipeline · ✅ Cloud Function triggers · ✅ BigQuery tables · ✅ Github repository
+- **Tỷ giá tĩnh:** `fact_exchange_rate` dùng tỷ giá xấp xỉ từ seed, không phải tỷ giá lịch sử theo ngày.
+- **SCD Type 2 chưa đầy đủ:** `dim_customer` đã có schema SCD2 nhưng hiện chỉ lưu snapshot hiện tại; cần triển khai `dbt snapshot`.
+- **IP chưa tra được vị trí:** một phần nhỏ dòng trong fact có `location_key = -1` (unknown member).
+- **PII:** `email_address` cần được masking/hash trước khi đưa ra tầng mart.
