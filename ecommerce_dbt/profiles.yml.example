@@ -1,0 +1,12 @@
+# Copy file này vào ~/.dbt/profiles.yml (hoặc đặt DBT_PROFILES_DIR trỏ tới thư mục chứa nó).
+ecommerce_dbt:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+      method: oauth                      # dùng `gcloud auth application-default login`
+      project: "{{ env_var('GCP_PROJECT_ID') }}"
+      dataset: ecommerce_stg             # dataset mặc định
+      location: asia-southeast1
+      threads: 4
+      job_execution_timeout_seconds: 300

@@ -1,13 +1,65 @@
+# ============================================================
+# Python
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Virtual environments
+venv/
+.venv/
+env/
 dbt-env/
+
+# ============================================================
+# Secrets & credentials
+# ============================================================
+.env
+.env.*
+!.env.example
+*credentials*.json
+*service-account*.json
+*-key.json
+
+# ============================================================
+# Data & logs (dữ liệu lớn / sinh ra khi chạy — không commit)
+# ============================================================
+data/**
+!data/raw/
+!data/processed/
+!data/**/.gitkeep
+*.BIN
+*.jsonl
+*.csv
+!ecommerce_dbt/seeds/*.csv
 logs/
 *.log
-venv/
-.env
-*.BIN
-products_raw.jsonl
-failed_products.csv
-crawl_log.log
-product_urls_to_crawl.csv
-ip_locations.csv
-ip_location_delta.jsonl
-*.jsonl
+
+# ============================================================
+# dbt
+# ============================================================
+ecommerce_dbt/target/
+ecommerce_dbt/dbt_packages/
+ecommerce_dbt/logs/
+.user.yml
+profiles.yml
+
+# ============================================================
+# IDE / OS
+# ============================================================
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
