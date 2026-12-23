@@ -1,22 +1,32 @@
 # Bản chạy local (dbt + DuckDB)
 
-Cùng mô hình với `ecommerce_dbt/` nhưng chạy hoàn toàn trên máy, không cần Google Cloud hay MongoDB.
-`ecommerce_dbt/` (BigQuery) được giữ nguyên.
+Dựng lại phần bán hàng của `ecommerce_dbt/` để chạy hoàn toàn trên máy, không cần Google Cloud hay MongoDB, và sửa các lỗi làm sai doanh thu tìm được khi đối soát. `ecommerce_dbt/` (BigQuery) được giữ nguyên, **chưa có** các sửa lỗi này.
 
-## Cài đặt (PowerShell, chạy từ thư mục gốc của repo)
+## Cài đặt
+
+Chạy từ thư mục gốc của repo.
+
+```bash
+# Linux/macOS
+python -m venv .venv
+source .venv/bin/activate
+pip install -r ecommerce_dbt_local/requirements.txt
+cd ecommerce_dbt_local
+```
 
 ```powershell
+# Windows
 py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install dbt-duckdb pymongo
+.venv\Scripts\python -m pip install -r ecommerce_dbt_local\requirements.txt
 .venv\Scripts\Activate.ps1
 cd ecommerce_dbt_local
 ```
 
 Nếu PowerShell chặn `Activate.ps1`: `Set-ExecutionPolicy -Scope Process Bypass`.
 
-## Thực hành incremental với dữ liệu mẫu
+## Chạy với dữ liệu mẫu, thử incremental
 
-```powershell
+```bash
 python scripts/local_data.py sample
 python scripts/local_data.py load --source sample --until 2020-05-10 --reset
 dbt build                                          # lần 1: tạo bảng
@@ -27,23 +37,20 @@ dbt build                                          # lần 2: MERGE phần mới
 dbt build --full-refresh                           # kết quả phải giống lần 2
 ```
 
-Event mẫu là **giả lập** (sản phẩm và IP là thật). Không dùng số doanh thu mẫu trong CV hay phỏng vấn.
+Event mẫu là **giả lập**. Sản phẩm và IP lấy từ `data/processed/products_raw.jsonl` và `ip_locations.csv` nếu máy đã có dữ liệu thật; nếu không, script dùng bản giả lập trong `sample_data/`. Doanh thu của dữ liệu mẫu không có ý nghĩa thực tế.
+
+Mỗi lần `dbt build` phải kết thúc với `PASS=43 WARN=1 ERROR=0` (model, seed và test). Cảnh báo là `warn_missing_price_or_currency`: dữ liệu mẫu cố ý có đơn thiếu ký hiệu tiền tệ.
 
 ## Dùng dữ liệu thật
 
-Đã trích sẵn 26.079 lượt checkout vào `data/processed/checkout_real.jsonl` từ file nén gốc (41.432.473 event).
+Dữ liệu thật không nằm trong repo. Bước `extract` lọc 26.079 lượt checkout từ file nén gốc (41.432.473 event) vào `data/processed/checkout_real.jsonl`; nó quét khoảng 33 GB sau giải nén nhưng không ghi phần đó ra đĩa. Cần thêm `products_raw.jsonl` và `ip_locations.csv` thật trong `data/processed/`.
 
-```powershell
+```bash
+python scripts/local_data.py extract ../data/raw/<file-dump-goc>.tar.gz
 python scripts/local_data.py load --source real --until 2020-05-15 --reset
 dbt build --full-refresh
 python scripts/local_data.py load --source real
 dbt build                                          # MERGE phần còn lại
-```
-
-Muốn trích lại từ đầu (quét khoảng 33 GB sau giải nén, không ghi ra đĩa):
-
-```powershell
-python scripts/local_data.py extract ..\data\raw\<file-dump-goc>.tar.gz
 ```
 
 **Dữ liệu thật chứa email và IP của khách.** `data/`, `*.duckdb` đã nằm trong `.gitignore`; không commit hay chia sẻ.
