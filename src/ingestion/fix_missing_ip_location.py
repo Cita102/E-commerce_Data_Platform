@@ -68,7 +68,9 @@ def main():
 
     # Ghi vào MongoDB (đồng bộ nguồn gốc)
     if results:
-        ip_location.insert_many(results)
+        # insert_many gắn thêm _id (ObjectId) vào dict được truyền vào, mà json.dumps bên dưới
+        # không ghi được ObjectId -> đưa vào bản sao
+        ip_location.insert_many([dict(r) for r in results])
         print(f"Đã thêm {len(results):,} document vào MongoDB collection 'ip_location'")
 
     # Ghi ra file JSONL để upload lên GCS -> Cloud Function tự động WRITE_APPEND vào BigQuery
