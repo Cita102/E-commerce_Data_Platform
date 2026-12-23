@@ -11,6 +11,7 @@ from src.config import MONGO_URI, PROCESSED_DATA_DIR
 
 OUTPUT_CSV = PROCESSED_DATA_DIR / "product_urls_to_crawl.csv"
 
+# Các event có product_id (hoặc viewing_product_id) đi kèm current_url là trang sản phẩm
 GROUP_1_COLLECTIONS = [
     "view_product_detail",
     "select_product_option",
@@ -19,6 +20,7 @@ GROUP_1_COLLECTIONS = [
     "product_detail_recommendation_visible",
     "product_detail_recommendation_noticed",
 ]
+
 
 def extract_product_urls():
     client = MongoClient(MONGO_URI)
@@ -73,6 +75,7 @@ def extract_product_urls():
 
     print(f"Đã ghi ra {OUTPUT_CSV}")
     client.close()
+
 
 if __name__ == "__main__":
     extract_product_urls()

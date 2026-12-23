@@ -41,7 +41,7 @@ progress_lock = asyncio.Lock()
 def extract_react_data(html):
     """
     Trích xuất biến JS `var react_data = {...};` nhúng trong HTML.
-    Không dùng regex vì JSON lồng nhau rất sâu (options/stones/media) — 
+    Không dùng regex vì JSON lồng nhau rất sâu (options/stones/media) —
     dùng thuật toán đếm ngoặc (bracket matching) để tìm đúng vị trí kết thúc object,
     có xử lý dấu ngoặc kép và ký tự escape bên trong string.
     """
@@ -138,7 +138,7 @@ def is_invalid_page(html):
 def load_already_done():
     done_ids = set()
     if os.path.exists(OUTPUT_JSONL):
-        with open(OUTPUT_JSONL, "r", encoding="utf-8") as f:
+        with open(OUTPUT_JSONL, encoding="utf-8") as f:
             for line in f:
                 try:
                     obj = json.loads(line)
@@ -271,7 +271,7 @@ def parse_args():
 
 
 async def main(limit=None):
-    with open(INPUT_CSV, "r", encoding="utf-8") as f:
+    with open(INPUT_CSV, encoding="utf-8") as f:
         reader = csv.DictReader(f)
         all_rows = [(row["product_id"], row["url"]) for row in reader]
     if limit:

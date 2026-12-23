@@ -1,0 +1,12 @@
+# Cấu hình công cụ kiểm tra code. Dependencies nằm trong requirements.txt.
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]  # câu SQL và thông báo log dài được giữ trên một dòng
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

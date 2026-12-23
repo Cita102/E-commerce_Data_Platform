@@ -3,15 +3,13 @@
 Output: docs/reports/bigquery_data_profiling_report.md
 Chạy: python -m src.quality.bigquery_data_profiling
 """
+from functools import lru_cache
+
 from google.cloud import bigquery
 
-from src.config import BQ_RAW_DATASET, GCP_PROJECT_ID, REPORT_DIR
+from src.config import BQ_RAW_DATASET, GCP_PROJECT_ID, REPORT_DIR, bq_table
 
-PROJECT_ID = GCP_PROJECT_ID
-DATASET_ID = BQ_RAW_DATASET
 REPORT_FILE = REPORT_DIR / "bigquery_data_profiling_report.md"
-
-client = bigquery.Client(project=PROJECT_ID)
 
 # Các field quan trọng cần profiling null/distinct cho từng bảng
 TABLES_KEY_FIELDS = {
@@ -46,19 +44,29 @@ không phải lỗi dữ liệu.
 """
 
 
+@lru_cache(maxsize=1)
+def get_client():
+    """Tạo BigQuery client khi cần, để import module không đòi đăng nhập Google Cloud."""
+    return bigquery.Client(project=GCP_PROJECT_ID)
+
+
+def run_query(query):
+    return list(get_client().query(query).result())
+
+
 def get_schema(table_name):
     query = f"""
         SELECT column_name, data_type, is_nullable
-        FROM `{PROJECT_ID}.{DATASET_ID}.INFORMATION_SCHEMA.COLUMNS`
+        FROM `{bq_table("INFORMATION_SCHEMA.COLUMNS")}`
         WHERE table_name = '{table_name}'
         ORDER BY ordinal_position
     """
-    return list(client.query(query).result())
+    return run_query(query)
 
 
 def get_row_count(table_name):
-    query = f"SELECT COUNT(*) AS cnt FROM `{PROJECT_ID}.{DATASET_ID}.{table_name}`"
-    return list(client.query(query).result())[0]["cnt"]
+    query = f"SELECT COUNT(*) AS cnt FROM `{bq_table(table_name)}`"
+    return run_query(query)[0]["cnt"]
 
 
 def profile_field(table_name, field):
@@ -66,9 +74,9 @@ def profile_field(table_name, field):
         SELECT
           COUNTIF({field} IS NULL) AS null_count,
           COUNT(DISTINCT {field}) AS distinct_count
-        FROM `{PROJECT_ID}.{DATASET_ID}.{table_name}`
+        FROM `{bq_table(table_name)}`
     """
-    row = list(client.query(query).result())[0]
+    row = run_query(query)[0]
     return row["null_count"], row["distinct_count"]
 
 
@@ -76,9 +84,9 @@ def check_timestamp_consistency():
     """Kiểm tra riêng: time_stamp trong raw_summary phải parse được thành số nguyên hợp lệ."""
     query = f"""
         SELECT COUNTIF(SAFE_CAST(time_stamp AS INT64) IS NULL AND time_stamp IS NOT NULL) AS invalid_count
-        FROM `{PROJECT_ID}.{DATASET_ID}.raw_summary`
+        FROM `{bq_table("raw_summary")}`
     """
-    return list(client.query(query).result())[0]["invalid_count"]
+    return run_query(query)[0]["invalid_count"]
 
 
 def format_schema_table(schema_rows):
@@ -99,7 +107,7 @@ def format_profile_table(table_name, fields):
 
 
 def main():
-    report = [f"# BigQuery Data Profiling Report — Dataset `{DATASET_ID}`\n"]
+    report = [f"# BigQuery Data Profiling Report — Dataset `{BQ_RAW_DATASET}`\n"]
 
     for table_name, fields in TABLES_KEY_FIELDS.items():
         report.append(f"## Bảng `{table_name}`\n")

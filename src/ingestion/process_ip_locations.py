@@ -11,8 +11,9 @@ from pymongo import MongoClient
 from src.config import IP2LOCATION_BIN_PATH, MONGO_URI, PROCESSED_DATA_DIR
 
 OUTPUT_CSV = PROCESSED_DATA_DIR / "ip_locations.csv"
-SAMPLE_LIMIT = None  # dùng để test local trước, sau chuyển None khi chạy full trên VM
+SAMPLE_LIMIT = None  # đặt số nhỏ để chạy thử; None = chạy toàn bộ
 BATCH_SIZE = 10000   # Số lượng document insert mỗi đợt để chống quá tải RAM
+
 
 def process_ip_locations():
     client = MongoClient(MONGO_URI)
@@ -22,8 +23,8 @@ def process_ip_locations():
 
     print("Đang chuẩn bị Database và IP2Location...")
     ip2loc = IP2Location.IP2Location(IP2LOCATION_BIN_PATH)
-    
-    # Xóa dữ liệu cũ nếu muốn chạy mới (cân nhắc tắt dòng này trên production nếu muốn ghi nối)
+
+    # Mỗi lần chạy là làm lại từ đầu: XÓA toàn bộ ip_location cũ
     ip_location_collection.delete_many({})
 
     if SAMPLE_LIMIT:
@@ -38,7 +39,7 @@ def process_ip_locations():
     fieldnames = ["ip", "country_code", "country_name", "region_name", "city_name"]
 
     print("Bắt đầu xử lý IP...")
-    
+
     # Mở file CSV để ghi từng dòng một (Streaming)
     with open(OUTPUT_CSV, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -46,7 +47,7 @@ def process_ip_locations():
 
         # Dùng Cursor thay vì nạp toàn bộ vào list
         cursor = collection.aggregate(pipeline)
-        
+
         batch = []
         total_processed = 0
         total_success = 0
@@ -55,16 +56,16 @@ def process_ip_locations():
             ip = doc.get("_id")
             if not ip:
                 continue
-                
+
             total_processed += 1
 
             try:
                 rec = ip2loc.get_all(ip)
-                
+
                 # Check nếu IP không hợp lệ hoặc IP nội bộ
                 if not rec or rec.country_short == "-":
                     continue
-                    
+
                 data = {
                     "ip": ip,
                     "country_code": rec.country_short,
@@ -72,10 +73,10 @@ def process_ip_locations():
                     "region_name": rec.region,
                     "city_name": rec.city
                 }
-                
+
                 # 1. Ghi thẳng vào CSV
                 writer.writerow(data)
-                
+
                 # 2. Gom vào batch cho MongoDB
                 batch.append(data)
                 total_success += 1
@@ -88,7 +89,7 @@ def process_ip_locations():
             except Exception as e:
                 print(f"Lỗi xử lý IP {ip}: {e}")
                 continue
-            
+
             # In tiến trình mỗi 50,000 records để dễ theo dõi trên VM
             if total_processed % 50000 == 0:
                 print(f"Đang chạy... Đã quét {total_processed} IPs")
@@ -99,6 +100,7 @@ def process_ip_locations():
 
     print(f"HOÀN TẤT! Quét {total_processed} IPs. Đã ghi {total_success} bản ghi thành công.")
     client.close()
+
 
 if __name__ == "__main__":
     process_ip_locations()
