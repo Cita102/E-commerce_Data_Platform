@@ -1,0 +1,20 @@
+name: ecommerce_dbt_local
+version: '1.0.0'
+profile: ecommerce_dbt_local
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  ecommerce_dbt_local:
+    staging: {+materialized: view, +schema: stg}
+    core: {+materialized: table, +schema: core}
+    mart: {+materialized: table, +schema: mart}
+
+seeds:
+  ecommerce_dbt_local:
+    +schema: stg
+    seed_currency_rates:
+      +column_types: {currency_symbol: varchar, currency_code: varchar, currency_name: varchar, rate_to_usd: double}
+    seed_store_currency:
+      +column_types: {store_id: varchar, store_country: varchar, currency_code: varchar}

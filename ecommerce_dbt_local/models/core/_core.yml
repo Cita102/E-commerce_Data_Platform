@@ -1,0 +1,31 @@
+version: 2
+models:
+  - name: dim_product
+    columns: [{name: product_key, data_tests: [unique, not_null]}]
+  - name: dim_location
+    columns: [{name: location_key, data_tests: [unique, not_null]}]
+  - name: dim_currency
+    columns: [{name: currency_key, data_tests: [unique, not_null]}]
+  - name: dim_date
+    columns: [{name: date_key, data_tests: [unique, not_null]}]
+  - name: dim_customer
+    description: "SCD Type 1"
+    columns: [{name: customer_key, data_tests: [unique, not_null]}]
+  - name: dim_customer_history
+    description: "SCD Type 2 theo email"
+    columns:
+      - {name: customer_version_key, data_tests: [unique, not_null]}
+  - name: fact_sales_order_detail
+    description: "Grain: 1 dòng = 1 dòng hàng trong đơn (order_id, item_index)."
+    columns:
+      - {name: detail_key, data_tests: [unique, not_null]}
+      - name: customer_key
+        data_tests: [{relationships: {arguments: {to: ref('dim_customer'), field: customer_key}}}]
+      - name: product_key
+        data_tests: [{relationships: {arguments: {to: ref('dim_product'), field: product_key}}}]
+      - name: location_key
+        data_tests: [{relationships: {arguments: {to: ref('dim_location'), field: location_key}}}]
+      - name: currency_key
+        data_tests: [{relationships: {arguments: {to: ref('dim_currency'), field: currency_key}}}]
+      - name: date_key
+        data_tests: [{relationships: {arguments: {to: ref('dim_date'), field: date_key}}}]

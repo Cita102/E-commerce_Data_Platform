@@ -1,0 +1,15 @@
+version: 2
+sources:
+  - name: raw
+    schema: raw
+    tables: [{name: raw_checkout}, {name: raw_ip_location}, {name: raw_products}]
+models:
+  - name: stg_checkout_items
+    description: "Grain: 1 dòng = 1 dòng hàng của event ĐẦU TIÊN của mỗi đơn (order_id, item_index)."
+    columns:
+      - {name: order_id, data_tests: [not_null]}
+      - {name: product_id, data_tests: [not_null]}
+  - name: stg_products
+    columns: [{name: product_id, data_tests: [unique, not_null]}]
+  - name: stg_location
+    columns: [{name: ip_address, data_tests: [unique, not_null]}]
