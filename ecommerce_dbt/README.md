@@ -62,7 +62,7 @@ Mỗi dimension có 1 dòng `key = -1` đại diện "không xác định". Fact
 
 ```bash
 pip install -r ../requirements.txt                 # gồm dbt-bigquery
-cp profiles.yml.example ~/.dbt/profiles.yml
+mkdir -p ~/.dbt && cp profiles.yml.example ~/.dbt/profiles.yml
 export GCP_PROJECT_ID=<your-gcp-project-id>
 export BQ_RAW_DATASET=raw_ecommerce                # dataset raw layer trên BigQuery
 
