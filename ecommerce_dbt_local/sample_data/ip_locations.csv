@@ -1,0 +1,25 @@
+ip,country_code,country_name,region_name,city_name
+192.0.2.1,DE,Germany,Bayern,Munich
+192.0.2.2,SE,Sweden,Skane Lan,Malmo
+192.0.2.3,GB,United Kingdom,England,London
+192.0.2.4,US,United States of America,California,San Francisco
+192.0.2.5,AU,Australia,Victoria,Melbourne
+192.0.2.6,RS,Serbia,Beograd,Belgrade
+192.0.2.7,CH,Switzerland,Zurich,Zurich
+192.0.2.8,-,-,-,-
+198.51.100.1,DE,Germany,Bayern,Munich
+198.51.100.2,SE,Sweden,Skane Lan,Malmo
+198.51.100.3,GB,United Kingdom,England,London
+198.51.100.4,US,United States of America,California,San Francisco
+198.51.100.5,AU,Australia,Victoria,Melbourne
+198.51.100.6,RS,Serbia,Beograd,Belgrade
+198.51.100.7,CH,Switzerland,Zurich,Zurich
+198.51.100.8,-,-,-,-
+203.0.113.1,DE,Germany,Bayern,Munich
+203.0.113.2,SE,Sweden,Skane Lan,Malmo
+203.0.113.3,GB,United Kingdom,England,London
+203.0.113.4,US,United States of America,California,San Francisco
+203.0.113.5,AU,Australia,Victoria,Melbourne
+203.0.113.6,RS,Serbia,Beograd,Belgrade
+203.0.113.7,CH,Switzerland,Zurich,Zurich
+203.0.113.8,-,-,-,-

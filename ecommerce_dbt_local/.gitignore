@@ -1,5 +1,6 @@
 !profiles.yml
 !seeds/*.csv
+!sample_data/*
 target/
 logs/
 dbt_packages/

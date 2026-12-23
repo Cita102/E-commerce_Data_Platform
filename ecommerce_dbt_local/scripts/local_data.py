@@ -22,15 +22,20 @@ from pathlib import Path
 LOCAL = Path(__file__).resolve().parents[1]
 ROOT = LOCAL.parent
 OUT = ROOT / "data" / "processed"
+SAMPLE_DATA = LOCAL / "sample_data"  # sản phẩm và IP giả lập, đi kèm repo để ai cũng chạy thử được
 DB = Path(os.getenv("LOCAL_DUCKDB_PATH", LOCAL / "ecommerce_local.duckdb"))
 FILES = {"sample": OUT / "checkout_sample.jsonl", "real": OUT / "checkout_real.jsonl"}
 FIELDS = ["time_stamp", "ip", "store_id", "user_id_db", "email_address", "order_id"]
 
 
-def find(name):
+def find(name, allow_sample=False):
+    """Tìm file sản phẩm/IP thật; chỉ dùng file giả lập trong sample_data/ khi được cho phép."""
     for folder in (OUT, ROOT / "data" / "raw", ROOT):
         if (folder / name).exists():
             return folder / name
+    if allow_sample:
+        print(f"Không có {name} thật, dùng bản giả lập trong {SAMPLE_DATA.name}/")
+        return SAMPLE_DATA / name
     raise SystemExit(f"Không tìm thấy {name} trong data/processed, data/raw hoặc thư mục gốc")
 
 
@@ -53,13 +58,15 @@ def write(path, rows):
 # ---------------------------------------------------------------- dữ liệu mẫu
 def sample_rows(n_orders=2000):
     rng = random.Random(42)
-    with open(find("products_raw.jsonl"), encoding="utf-8") as f:
+    with open(find("products_raw.jsonl", allow_sample=True), encoding="utf-8") as f:
         products = [json.loads(x) for x in f]
+    ip_file = find("ip_locations.csv", allow_sample=True)
+    step = 1 if ip_file.parent == SAMPLE_DATA else 1500  # file thật có hơn 3 triệu IP: chỉ lấy thưa
     ips = []
-    with open(find("ip_locations.csv"), encoding="utf-8") as f:
+    with open(ip_file, encoding="utf-8") as f:
         next(f)
         for i, line in enumerate(f):
-            if i % 1500 == 0:
+            if i % step == 0:
                 ips.append(line.split(",", 1)[0].strip('"'))
     currencies = ["€", "€", "€", "£", "kr", "$", "USD $", "CHF", "AU $", " din.", ""]
     start = datetime(2020, 4, 1, tzinfo=timezone.utc)
@@ -185,9 +192,9 @@ def load(source, until, reset):
         raise SystemExit("Database đang chứa nguồn dữ liệu khác. Thêm --reset để nạp lại từ đầu.")
     con.execute("create table if not exists raw.raw_products as select * from read_json(?, format='newline_delimited', "
                 "columns={product_id:'VARCHAR',name:'VARCHAR',sku:'VARCHAR',category_name:'VARCHAR',gender:'VARCHAR',price:'VARCHAR'})",
-                [str(find("products_raw.jsonl"))])
+                [str(find("products_raw.jsonl", allow_sample=source == "sample"))])
     con.execute("create table if not exists raw.raw_ip_location as select * from read_csv(?, header=true, all_varchar=true)",
-                [str(find("ip_locations.csv"))])
+                [str(find("ip_locations.csv", allow_sample=source == "sample"))])
     before = con.execute("select count(*) from raw.raw_checkout").fetchone()[0]
     con.execute("""insert into raw.raw_checkout
         select event_id, time_stamp, ip, store_id, user_id_db, email_address, order_id, cart_products, ?,
