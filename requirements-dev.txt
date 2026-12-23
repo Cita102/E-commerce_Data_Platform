@@ -1,0 +1,7 @@
+# Chạy lint và test ở máy local hoặc trên CI (không cần MongoDB hay Google Cloud)
+-r requirements.txt
+-r cloud_functions/gcs_to_bigquery/requirements.txt
+ruff==0.17.8
+pytest==9.2.0
+duckdb    # test macro parse_price của ecommerce_dbt_local
+jinja2
